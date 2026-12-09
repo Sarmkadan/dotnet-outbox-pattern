@@ -8,6 +8,7 @@ using DotnetOutboxPattern.Data;
 using DotnetOutboxPattern.Domain;
 using DotnetOutboxPattern.Exceptions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotnetOutboxPattern.Services;
 
@@ -31,7 +32,7 @@ public interface IDeadLetterService
 /// Service for managing dead letter messages
 /// Handles review, requeue, and analysis of failed messages
 /// </summary>
-public sealed class DeadLetterService : IDeadLetterService
+public sealed partial class DeadLetterService : IDeadLetterService
 {
     private readonly IDeadLetterRepository _dlRepository;
     private readonly IOutboxRepository _outboxRepository;
@@ -45,7 +46,9 @@ public sealed class DeadLetterService : IDeadLetterService
     /// <param name="dlRepository">Repository used to persist and query dead letter records.</param>
     /// <param name="outboxRepository">Repository used to read and update outbox messages on requeue.</param>
     /// <param name="outboxService">Outbox service used by dependent operations.</param>
-    /// <param name="logger">Logger for dead letter diagnostics.</param>
+    /// <param name="logger">
+    /// Logger for dead letter diagnostics. Defaults to <see cref="NullLogger{T}"/> when omitted.
+    /// </param>
     /// <param name="retryOptions">
     /// Retry-with-backoff policy used to restore <see cref="OutboxMessage.MaxPublishAttempts"/>
     /// when a dead letter is requeued. Defaults to a new <see cref="OutboxRetryOptions"/> instance
@@ -53,25 +56,24 @@ public sealed class DeadLetterService : IDeadLetterService
     /// would have enforced before dead-lettering it in the first place.
     /// </param>
     /// <exception cref="ArgumentNullException">
-    /// <paramref name="dlRepository"/>, <paramref name="outboxRepository"/>,
-    /// <paramref name="outboxService"/>, or <paramref name="logger"/> is <see langword="null"/>.
+    /// <paramref name="dlRepository"/>, <paramref name="outboxRepository"/>, or
+    /// <paramref name="outboxService"/> is <see langword="null"/>.
     /// </exception>
     public DeadLetterService(
         IDeadLetterRepository dlRepository,
         IOutboxRepository outboxRepository,
         IOutboxService outboxService,
-        ILogger<DeadLetterService> logger,
+        ILogger<DeadLetterService>? logger = null,
         OutboxRetryOptions? retryOptions = null)
     {
         ArgumentNullException.ThrowIfNull(dlRepository);
         ArgumentNullException.ThrowIfNull(outboxRepository);
         ArgumentNullException.ThrowIfNull(outboxService);
-        ArgumentNullException.ThrowIfNull(logger);
 
         _dlRepository = dlRepository;
         _outboxRepository = outboxRepository;
         _outboxService = outboxService;
-        _logger = logger;
+        _logger = logger ?? NullLogger<DeadLetterService>.Instance;
         _retryOptions = retryOptions ?? new OutboxRetryOptions();
     }
 
@@ -87,15 +89,13 @@ public sealed class DeadLetterService : IDeadLetterService
             var deadLetter = DeadLetter.FromOutboxMessage(message);
             var result = await _dlRepository.AddAsync(deadLetter, cancellationToken);
 
-            _logger.LogError(
-                "Message {MessageId} moved to DLQ. Topic: {Topic}, Attempts: {Attempts}, Error: {Error}",
-                message.Id, message.Topic, message.PublishAttempts, message.ErrorMessage);
+            LogDeadLettered(message.Id, message.EventTypeName, message.PublishAttempts, message.ErrorMessage);
 
             return result;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error moving message to DLQ");
+            LogPersistenceFailure(ex, "MoveToDlq", message?.Id ?? Guid.Empty);
             throw new DeadLetterException("Failed to move message to dead letter queue", message?.Id ?? Guid.Empty, ex);
         }
     }
@@ -226,9 +226,7 @@ public sealed class DeadLetterService : IDeadLetterService
             deadLetter.MarkAsRequeued(reason);
             await _dlRepository.UpdateAsync(deadLetter, cancellationToken);
 
-            _logger.LogInformation(
-                "Dead letter {DeadLetterId} requeued as message {MessageId}. Reason: {Reason}",
-                deadLetterId, message.Id, reason);
+            LogRequeued(deadLetterId, message.Id, reason);
         }
         catch (DeadLetterException)
         {
@@ -236,7 +234,7 @@ public sealed class DeadLetterService : IDeadLetterService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error requeuing dead letter {DeadLetterId}", deadLetterId);
+            LogPersistenceFailure(ex, "Requeue", deadLetterId);
             throw new DeadLetterException("Failed to requeue dead letter", Guid.Empty, ex);
         }
     }
@@ -291,7 +289,7 @@ public sealed class DeadLetterService : IDeadLetterService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error deleting dead letter {DeadLetterId}", deadLetterId);
+            LogPersistenceFailure(ex, "Delete", deadLetterId);
             throw new DeadLetterException("Failed to delete dead letter", Guid.Empty, ex);
         }
     }
@@ -321,4 +319,16 @@ public sealed class DeadLetterService : IDeadLetterService
             throw new DeadLetterException("Failed to get health metrics", Guid.Empty, ex);
         }
     }
+
+    [LoggerMessage(EventId = 2001, Level = LogLevel.Error,
+        Message = "Message {MessageId} dead-lettered. Type: {Type}, RetryCount: {RetryCount}, FailureReason: {FailureReason}")]
+    private partial void LogDeadLettered(Guid messageId, string type, int retryCount, string? failureReason);
+
+    [LoggerMessage(EventId = 2002, Level = LogLevel.Information,
+        Message = "Dead letter {DeadLetterId} re-queued as message {MessageId}. Reason: {Reason}")]
+    private partial void LogRequeued(Guid deadLetterId, Guid messageId, string reason);
+
+    [LoggerMessage(EventId = 2003, Level = LogLevel.Critical,
+        Message = "Dead letter persistence failed during {Operation} for {EntityId}")]
+    private partial void LogPersistenceFailure(Exception exception, string operation, Guid entityId);
 }

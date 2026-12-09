@@ -95,17 +95,17 @@ act.Should().Throw<ArgumentNullException>().WithParameterName("outboxRepository"
 
 [Fact]
 /// <summary>
-/// Tests that the constructor throws ArgumentNullException when logger is null.
+/// Tests that the constructor accepts a null logger and falls back to NullLogger.
 /// </summary>
-public void Constructor_WithNullLogger_ThrowsArgumentNullException()
+public void Constructor_WithNullLogger_DoesNotThrow()
 {
 var act = () => new DeadLetterService(
 _dlRepoMock.Object,
 _outboxRepoMock.Object,
 _outboxServiceMock.Object,
-null!);
+null);
 
-act.Should().Throw<ArgumentNullException>().WithParameterName("logger");
+act.Should().NotThrow();
 }
 
 [Fact]
