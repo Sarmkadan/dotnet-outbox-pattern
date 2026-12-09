@@ -136,5 +136,12 @@ public sealed class DotnetOutboxPatternOptions
                 [nameof(MaxRetryDelaySeconds), nameof(InitialRetryDelaySeconds)]);
         }
     }
+
+    /// <summary>
+    /// Returns a concise representation of the key processing and retry settings
+    /// </summary>
+    /// <returns>A string containing the main option values</returns>
+    public override string ToString() =>
+        $"DotnetOutboxPatternOptions {{ ProcessorEnabled = {ProcessorEnabled}, BatchSize = {BatchSize}, DelayBetweenBatches = {DelayBetweenBatches}, MaxRetries = {MaxRetries}, RetryPolicy = {RetryPolicy}, InitialRetryDelaySeconds = {InitialRetryDelaySeconds} }}";
 }
 
