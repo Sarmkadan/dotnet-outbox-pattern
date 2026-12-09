@@ -78,7 +78,7 @@ public interface IMessagePublishingService
 /// Service for processing and publishing outbox messages
 /// Handles retries, dead letter routing, and lock management
 /// </summary>
-public sealed class MessagePublishingService : IMessagePublishingService
+public sealed partial class MessagePublishingService : IMessagePublishingService
 {
     private readonly IOutboxRepository _outboxRepository;
     private readonly IDeadLetterRepository _deadLetterRepository;
@@ -392,9 +392,7 @@ public sealed class MessagePublishingService : IMessagePublishingService
             message.MarkAsPublished();
             await _outboxRepository.UpdateAsync(message, cancellationToken);
 
-            _logger.LogInformation(
-                "Message {MessageId} published successfully on attempt {Attempt}",
-                messageId, message.PublishAttempts + 1);
+            LogMessagePublished(messageId, message.PublishAttempts);
 
             return MessageProcessingOutcome.Published;
         }
@@ -406,15 +404,15 @@ public sealed class MessagePublishingService : IMessagePublishingService
                 messageId);
             return MessageProcessingOutcome.Skipped;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
-            _logger.LogWarning("Publishing timed out for message {MessageId}", messageId);
+            LogMessagePublishFailed(messageId, message?.PublishAttempts ?? 0, "publishing timed out", ex);
             await HandlePublishingFailureAsync(message, "Publishing timed out", null, cancellationToken);
             return MessageProcessingOutcome.Failed;
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Error publishing message {MessageId}", messageId);
+            LogMessagePublishFailed(messageId, message?.PublishAttempts ?? 0, "publish error", ex);
             await HandlePublishingFailureAsync(message, ex.Message, ex.StackTrace, cancellationToken);
             return MessageProcessingOutcome.Failed;
         }
@@ -457,6 +455,14 @@ public sealed class MessagePublishingService : IMessagePublishingService
             _logger.LogError(ex, "Error releasing lock for message {MessageId}", messageId);
         }
     }
+
+    [LoggerMessage(EventId = 2001, Level = LogLevel.Debug,
+        Message = "Message {MessageId} published successfully. RetryCount: {RetryCount}")]
+    private partial void LogMessagePublished(Guid messageId, int retryCount);
+
+    [LoggerMessage(EventId = 2002, Level = LogLevel.Warning,
+        Message = "Message {MessageId} failed ({Reason}). RetryCount: {RetryCount}")]
+    private partial void LogMessagePublishFailed(Guid messageId, int retryCount, string reason, Exception? exception);
 
     /// <summary>
     /// Handles a publishing failure by recording the error and determining next steps

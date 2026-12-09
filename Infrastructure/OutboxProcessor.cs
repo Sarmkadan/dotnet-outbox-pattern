@@ -7,10 +7,12 @@
 using DotnetOutboxPattern.Configuration;
 using DotnetOutboxPattern.Data;
 using DotnetOutboxPattern.Domain;
+using System.Diagnostics;
 using DotnetOutboxPattern.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DotnetOutboxPattern.Infrastructure;
 
@@ -109,7 +111,7 @@ public enum BackoffStrategy
 /// Background service for processing outbox messages
 /// Continuously polls for pending messages and publishes them
 /// </summary>
-public sealed class OutboxProcessor : BackgroundService
+public sealed partial class OutboxProcessor : BackgroundService
 {
     /// <summary>
     /// Delay (milliseconds) before retrying after an error, so a downed downstream
@@ -130,18 +132,20 @@ public sealed class OutboxProcessor : BackgroundService
     /// </summary>
     /// <param name="serviceProvider">The service provider for resolving dependencies.</param>
     /// <param name="options">The configuration options for the outbox processor.</param>
-    /// <param name="logger">The logger for logging events.</param>
+    /// <param name="logger">
+    /// The logger for logging events. Defaults to <see cref="NullLogger{T}"/> when omitted,
+    /// so existing callers that do not supply a logger keep working.
+    /// </param>
     public OutboxProcessor(
         IServiceProvider serviceProvider,
         IOutboxProcessorOptions options,
-        ILogger<OutboxProcessor> logger)
+        ILogger<OutboxProcessor>? logger = null)
     {
         ArgumentNullException.ThrowIfNull(serviceProvider);
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentNullException.ThrowIfNull(logger);
         _serviceProvider = serviceProvider;
         _options = options;
-        _logger = logger;
+        _logger = logger ?? NullLogger<OutboxProcessor>.Instance;
         _health = new HealthMetrics();
         _circuitBreaker = new CircuitBreaker(new CircuitBreakerOptions(), _logger);
     }
@@ -154,9 +158,7 @@ public sealed class OutboxProcessor : BackgroundService
             return;
         }
 
-        _logger.LogInformation(
-            "Outbox processor started. BatchSize: {BatchSize}, DelayBetweenBatches: {Delay}ms",
-            _options.BatchSize, _options.DelayBetweenBatches);
+        LogProcessorStarted(_options.BatchSize, _options.DelayBetweenBatches);
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -184,11 +186,21 @@ public sealed class OutboxProcessor : BackgroundService
                 // Warn if messages are stuck / growing too old
                 await CheckOldestMessageAgeAsync(stoppingToken);
 
+                var batchTimer = Stopwatch.StartNew();
+                LogBatchStarted(_options.BatchSize);
+
                 // Process pending messages
-                var pendingWorked = await ProcessPendingMessagesAsync(stoppingToken);
+                var (pendingProcessed, pendingFailed) = await ProcessPendingMessagesAsync(stoppingToken);
 
                 // Process scheduled messages
-                var scheduledWorked = await ProcessScheduledMessagesAsync(stoppingToken);
+                var (scheduledProcessed, scheduledFailed) = await ProcessScheduledMessagesAsync(stoppingToken);
+
+                var batchProcessed = pendingProcessed + scheduledProcessed;
+                var batchFailed = pendingFailed + scheduledFailed;
+                LogBatchFinished(batchProcessed, batchFailed, batchTimer.Elapsed.TotalMilliseconds);
+
+                var pendingWorked = pendingProcessed + pendingFailed > 0;
+                var scheduledWorked = scheduledProcessed + scheduledFailed > 0;
 
                 // Track idle streak so an idle processor can back off its polling and stop
                 // hammering the database when there is nothing to publish.
@@ -224,7 +236,7 @@ public sealed class OutboxProcessor : BackgroundService
             }
         }
 
-        _logger.LogInformation("Outbox processor stopped");
+        LogProcessorStopped();
     }
 
     /// <summary>
@@ -244,18 +256,18 @@ public sealed class OutboxProcessor : BackgroundService
     }
 
     /// <summary>
-    /// Processes pending outbox messages. Returns <c>true</c> when at least one message was
-    /// processed, so the caller can reset its idle-backoff streak.
+    /// Processes pending outbox messages and reports how many were published and how many failed,
+    /// so the caller can log batch totals and reset its idle-backoff streak.
     /// </summary>
     /// <param name="cancellationToken">The cancellation token indicating when the operation should be cancelled.</param>
-    /// <returns><c>true</c> if at least one message was processed or failed; otherwise, <c>false</c>.</returns>
-    private async Task<bool> ProcessPendingMessagesAsync(CancellationToken cancellationToken)
+    /// <returns>The number of messages published and the number that failed in this pass.</returns>
+    private async Task<(int Processed, int Failed)> ProcessPendingMessagesAsync(CancellationToken cancellationToken)
     {
         // Check circuit breaker before attempting to publish
         if (!_circuitBreaker.IsAllowed)
         {
             _logger.LogDebug("Skipping message processing - circuit breaker is open");
-            return false;
+            return (0, 0);
         }
 
         using var scope = _serviceProvider.CreateScope();
@@ -285,22 +297,22 @@ public sealed class OutboxProcessor : BackgroundService
             _health.IsHealthy = false;
         }
 
-        return result.ProcessedCount > 0 || result.FailedCount > 0;
+        return (result.ProcessedCount, result.FailedCount);
     }
 
     /// <summary>
-    /// Processes messages scheduled for future delivery. Returns <c>true</c> when at least one
-    /// message was processed, so the caller can reset its idle-backoff streak.
+    /// Processes messages scheduled for future delivery and reports how many were published and
+    /// how many failed, so the caller can log batch totals and reset its idle-backoff streak.
     /// </summary>
     /// <param name="cancellationToken">The cancellation token indicating when the operation should be cancelled.</param>
-    /// <returns><c>true</c> if at least one message was processed or failed; otherwise, <c>false</c>.</returns>
-    private async Task<bool> ProcessScheduledMessagesAsync(CancellationToken cancellationToken)
+    /// <returns>The number of messages published and the number that failed in this pass.</returns>
+    private async Task<(int Processed, int Failed)> ProcessScheduledMessagesAsync(CancellationToken cancellationToken)
     {
         // Check circuit breaker before attempting to publish
         if (!_circuitBreaker.IsAllowed)
         {
             _logger.LogDebug("Skipping scheduled message processing - circuit breaker is open");
-            return false;
+            return (0, 0);
         }
 
         using var scope = _serviceProvider.CreateScope();
@@ -315,7 +327,7 @@ public sealed class OutboxProcessor : BackgroundService
                 result.ProcessedCount, result.FailedCount);
         }
 
-        return result.ProcessedCount > 0 || result.FailedCount > 0;
+        return (result.ProcessedCount, result.FailedCount);
     }
 
     /// <summary>
@@ -405,4 +417,20 @@ public sealed class OutboxProcessor : BackgroundService
     /// </summary>
     /// <returns>The current health metrics of the outbox processor.</returns>
     public HealthMetrics GetHealth() => _health;
+
+    [LoggerMessage(EventId = 1001, Level = LogLevel.Information,
+        Message = "Outbox processor started. BatchSize: {BatchSize}, DelayBetweenBatches: {DelayBetweenBatches}ms")]
+    private partial void LogProcessorStarted(int batchSize, int delayBetweenBatches);
+
+    [LoggerMessage(EventId = 1002, Level = LogLevel.Information,
+        Message = "Outbox processor stopped")]
+    private partial void LogProcessorStopped();
+
+    [LoggerMessage(EventId = 1003, Level = LogLevel.Debug,
+        Message = "Outbox batch started. BatchSize: {BatchSize}")]
+    private partial void LogBatchStarted(int batchSize);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Debug,
+        Message = "Outbox batch finished. Processed: {Processed}, Failed: {Failed}, ElapsedMs: {ElapsedMs:F1}")]
+    private partial void LogBatchFinished(int processed, int failed, double elapsedMs);
 }
