@@ -39,11 +39,16 @@ public sealed class WebhookHandler : IWebhookHandler
 {
     private readonly ILogger<WebhookHandler> _logger;
     private readonly IWebhookService _webhookService;
+    private readonly System.Net.Http.IHttpClientFactory _httpClientFactory;
     private readonly string _webhookSecret = "your-secret-key";
 
-    public WebhookHandler(IWebhookService webhookService, ILogger<WebhookHandler> logger)
+    public WebhookHandler(
+        IWebhookService webhookService,
+        System.Net.Http.IHttpClientFactory httpClientFactory,
+        ILogger<WebhookHandler> logger)
     {
         _webhookService = webhookService ?? throw new ArgumentNullException(nameof(webhookService));
+        _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -118,11 +123,18 @@ public sealed class WebhookHandler : IWebhookHandler
             var json = System.Text.Json.JsonSerializer.Serialize(eventData);
             var signature = ComputeSignature(json);
 
-            using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            var url = (string)webhook.Url;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !await WebhookUrlGuard.IsAllowedAsync(uri))
+            {
+                _logger.LogWarning("Webhook delivery blocked by URL guard: {WebhookId}", (object)webhook.Id);
+                return;
+            }
+
+            var httpClient = _httpClientFactory.CreateClient(WebhookService.HttpClientName);
             var content = new StringContent(json, Encoding.UTF8, "application/json");
             content.Headers.Add("X-Webhook-Signature", signature);
 
-            var response = await httpClient.PostAsync(webhook.Url, content);
+            using var response = await httpClient.PostAsync(uri, content);
 
             if (!response.IsSuccessStatusCode)
             {

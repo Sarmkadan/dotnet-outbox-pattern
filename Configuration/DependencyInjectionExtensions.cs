@@ -43,6 +43,11 @@ public static class DependencyInjectionExtensions
         services.AddScoped<IWebhookService, WebhookService>();
         services.AddScoped<IWebhookHandler, WebhookHandler>();
 
+        // Named client for webhook requests. Redirects are not followed so a public URL cannot
+        // bounce a request to an internal address after WebhookUrlGuard has approved it.
+        services.AddHttpClient(WebhookService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
+            .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+
         // Add caching
         services.AddSingleton<ICacheService, MemoryCacheService>();
 

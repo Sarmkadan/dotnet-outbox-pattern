@@ -48,12 +48,19 @@ public interface IWebhookService
 /// </summary>
 public sealed class WebhookService : IWebhookService
 {
+    /// <summary>
+    /// Name of the registered HTTP client used for webhook requests
+    /// </summary>
+    internal const string HttpClientName = "webhooks";
+
     private readonly ILogger<WebhookService> _logger;
+    private readonly System.Net.Http.IHttpClientFactory _httpClientFactory;
     private readonly Dictionary<Guid, dynamic> _webhooks = new(); // In-memory storage for demo
 
-    public WebhookService(ILogger<WebhookService> logger)
+    public WebhookService(ILogger<WebhookService> logger, System.Net.Http.IHttpClientFactory httpClientFactory)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     }
 
     public async Task<dynamic> RegisterWebhookAsync(string url, List<string> events)
@@ -111,14 +118,31 @@ public sealed class WebhookService : IWebhookService
 
         try
         {
+            var url = (string)webhook.Url;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || !await WebhookUrlGuard.IsAllowedAsync(uri))
+            {
+                _logger.LogWarning("Webhook test blocked by URL guard: {WebhookId}", (object)webhook.Id);
+
+                return new
+                {
+                    IsSuccessful = false,
+                    HttpStatusCode = 0,
+                    DurationMs = 0,
+                    ResponseBody = (string?)null,
+                    ErrorMessage = "Webhook URL is not allowed",
+                    TestedAt = DateTime.UtcNow
+                };
+            }
+
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
 
-            using var httpClient = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            var httpClient = _httpClientFactory.CreateClient(HttpClientName);
             var testPayload = new { test = true, timestamp = DateTime.UtcNow };
             var json = System.Text.Json.JsonSerializer.Serialize(testPayload);
             var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
 
-            var response = await httpClient.PostAsync(webhook.Url, content);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var response = await httpClient.PostAsync(uri, content, cts.Token);
             stopwatch.Stop();
 
             return new
@@ -126,7 +150,7 @@ public sealed class WebhookService : IWebhookService
                 IsSuccessful = response.IsSuccessStatusCode,
                 HttpStatusCode = (int)response.StatusCode,
                 DurationMs = stopwatch.ElapsedMilliseconds,
-                ResponseBody = await response.Content.ReadAsStringAsync(),
+                ResponseBody = (string?)null,
                 ErrorMessage = (string?)null,
                 TestedAt = DateTime.UtcNow
             };
