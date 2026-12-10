@@ -54,6 +54,7 @@ public static class DependencyInjectionExtensions
         // Add background services options
         services.AddSingleton<MessageArchivalOptions>();
         services.AddSingleton<HealthCheckOptions>();
+        services.AddSingleton<DeadLetterCleanupOptions>();
 
         // Add health check options
         services.AddSingleton<OutboxHealthCheckOptions>();

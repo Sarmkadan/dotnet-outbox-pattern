@@ -297,6 +297,74 @@ public sealed class CreateEventTypeRequest
 }
 
 /// <summary>
+/// Filter criteria for listing dead letters
+/// </summary>
+public sealed class DeadLetterListFilter
+{
+    /// <summary>
+    /// Optional topic to filter by
+    /// </summary>
+    public string? Topic { get; set; }
+
+    /// <summary>
+    /// Optional event type name to filter by
+    /// </summary>
+    public string? EventTypeName { get; set; }
+
+    /// <summary>
+    /// Optional failure reason substring to filter by
+    /// </summary>
+    public string? FailureReason { get; set; }
+
+    /// <summary>
+    /// Optional minimum age in days for the message to include (messages moved to DLQ before this age)
+    /// </summary>
+    public int? MinAgeDays { get; set; }
+
+    /// <summary>
+    /// Optional maximum age in days for the message to include (messages moved to DLQ after this age)
+    /// </summary>
+    public int? MaxAgeDays { get; set; }
+}
+
+/// <summary>
+/// Request to requeue a batch of dead letter messages
+/// </summary>
+public sealed class DeadLetterBatchRequeueRequest
+{
+    /// <summary>
+    /// identifiers of the dead letters to requeue
+    /// </summary>
+    public List<Guid> DeadLetterIds { get; set; } = new();
+
+    /// <summary>
+    /// Reason for requeueing the messages
+    /// </summary>
+    public string Reason { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Request to purge dead letters older than a retention window
+/// </summary>
+public sealed class DeadLetterPurgeRequest
+{
+    /// <summary>
+    /// Minimum age in days; dead letters older than this will be purged
+    /// </summary>
+    public int MinAgeDays { get; set; } = 30;
+
+    /// <summary>
+    /// Maximum age in days; dead letters newer than this will be purged (set to 0 or null to purge all older than MinAgeDays)
+    /// </summary>
+    public int? MaxAgeDays { get; set; }
+
+    /// <summary>
+    /// Whether to include already requeued dead letters in the purge
+    /// </summary>
+    public bool IncludeRequeued { get; set; } = false;
+}
+
+/// <summary>
 /// Request to update event type configuration
 /// </summary>
 public sealed class UpdateEventTypeRequest

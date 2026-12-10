@@ -321,6 +321,129 @@ public sealed class DeadLetterController : ControllerBase
         }
     }
 
+    /// <summary>
+    /// Lists dead letters with optional filtering and pagination
+    /// </summary>
+    /// <remarks>
+    /// Route: GET api/deadletters/list
+    /// </remarks>
+    /// <param name="page">The page number to retrieve (default 1).</param>
+    /// <param name="pageSize">The number of items per page (default 50, max 500).</param>
+    /// <param name="topic">Optional topic filter.</param>
+    /// <param name="eventTypeName">Optional event type name filter.</param>
+    /// <param name="failureReason">Optional failure reason substring filter.</param>
+    /// <param name="minAgeDays">Optional minimum age in days (messages older than this).</param>
+    /// <param name="maxAgeDays">Optional maximum age in days (messages newer than this).</param>
+    /// <response code="200">Returns the paginated list of dead letters.</response>
+    /// <response code="400">If pagination parameters are invalid.</response>
+    /// <response code="500">If an error occurs while retrieving the dead letters.</response>
+    [HttpGet("list")]
+    [ProducesResponseType(typeof(PaginatedResponse<DeadLetterDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> ListDeadLettersAsync(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 50,
+        [FromQuery] string? topic = null,
+        [FromQuery] string? eventTypeName = null,
+        [FromQuery] string? failureReason = null,
+        [FromQuery] int? minAgeDays = null,
+        [FromQuery] int? maxAgeDays = null)
+    {
+        if (page < 1 || pageSize < 1 || pageSize > 500)
+            return BadRequest(new ErrorResponse { Message = "Invalid pagination parameters" });
+
+        try
+        {
+            var filter = new DeadLetterListFilter
+            {
+                Topic = topic,
+                EventTypeName = eventTypeName,
+                FailureReason = failureReason,
+                MinAgeDays = minAgeDays,
+                MaxAgeDays = maxAgeDays
+            };
+
+            var result = await _dlService.ListAsync(filter, page, pageSize);
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error listing dead letters");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new ErrorResponse { Message = "Error retrieving dead letters" });
+        }
+    }
+
+    /// <summary>
+    /// Requeues a batch of dead letters for retry
+    /// </summary>
+    /// <remarks>
+    /// Route: POST api/deadletters/batch-requeue
+    /// </remarks>
+    /// <param name="request">The batch requeue request containing IDs and reason.</param>
+    /// <response code="200">Returns the batch requeue result.</response>
+    /// <response code="400">If the request is null or IDs are empty/reason is empty.</response>
+    /// <response code="500">If an error occurs while batch requeueing the dead letters.</response>
+    [HttpPost("batch-requeue")]
+    [ProducesResponseType(typeof(DeadLetterBatchRequeueResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> BatchRequeueAsync([FromBody] DeadLetterBatchRequeueRequest request)
+    {
+        if (request is null || request.DeadLetterIds.Count == 0)
+            return BadRequest(new ErrorResponse { Message = "Dead letter IDs are required" });
+
+        if (string.IsNullOrEmpty(request.Reason))
+            return BadRequest(new ErrorResponse { Message = "Reason is required" });
+
+        try
+        {
+            var result = await _dlService.BatchRequeueAsync(request, CancellationToken.None);
+
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error batch requeueing dead letters");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new ErrorResponse { Message = "Error batch requeueing dead letters" });
+        }
+    }
+
+    /// <summary>
+    /// Purges dead letters older than the configurable retention window
+    /// </summary>
+    /// <remarks>
+    /// Route: POST api/deadletters/purge
+    /// </remarks>
+    /// <param name="request">The purge request containing retention window configuration.</param>
+    /// <response code="200">Returns the purge result.</response>
+    /// <response code="400">If the request is invalid.</response>
+    /// <response code="500">If an error occurs while purging the dead letters.</response>
+    [HttpPost("purge")]
+    [ProducesResponseType(typeof(DeadLetterPurgeResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<IActionResult> PurgeAsync([FromBody] DeadLetterPurgeRequest request)
+    {
+        if (request is null)
+            return BadRequest(new ErrorResponse { Message = "Request is required" });
+
+        if (request.MinAgeDays < 1)
+            return BadRequest(new ErrorResponse { Message = "MinAgeDays must be at least 1" });
+
+        try
+        {
+            var result = await _dlService.PurgeAsync(request, CancellationToken.None);
+
+            return Ok(result);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error purging dead letters");
+            return StatusCode(StatusCodes.Status500InternalServerError,
+                new ErrorResponse { Message = "Error purging dead letters" });
+        }
+    }
+
     private static string ExportAsCsv(List<DeadLetter> deadLetters)
     {
         var sb = new System.Text.StringBuilder();

@@ -479,6 +479,172 @@ public sealed class ResourceMetricsDto
 }
 
 /// <summary>
+/// Result of a batch requeue operation
+/// </summary>
+public sealed class DeadLetterBatchRequeueResult
+{
+    /// <summary>
+    /// Number of dead letters successfully requeued
+    /// </summary>
+    public int RequeuedCount { get; set; }
+
+    /// <summary>
+    /// Number of dead letters that failed to requeue
+    /// </summary>
+    public int FailedCount { get; set; }
+
+    /// <summary>
+    /// List of dead letter IDs that failed with their error messages
+    /// </summary>
+    public List<DeadLetterRequeueFailure> Failures { get; set; } = new();
+
+    /// <summary>
+    /// Timestamp when the operation completed
+    /// </summary>
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
+/// Individual failure in a batch requeue operation
+/// </summary>
+public sealed class DeadLetterRequeueFailure
+{
+    /// <summary>
+    /// Dead letter ID that failed
+    /// </summary>
+    public Guid DeadLetterId { get; set; }
+
+    /// <summary>
+    /// Error message for the failure
+    /// </summary>
+    public string ErrorMessage { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// Dead letter data transfer object for API responses
+/// </summary>
+public sealed class DeadLetterDto
+{
+    /// <summary>
+    /// Gets or sets the unique identifier.
+    /// </summary>
+    public Guid Id { get; set; }
+
+    /// <summary>
+    /// Gets or sets the outbox message identifier.
+    /// </summary>
+    public Guid OutboxMessageId { get; set; }
+
+    /// <summary>
+    /// Gets or sets the aggregate identifier.
+    /// </summary>
+    public string AggregateId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the aggregate type.
+    /// </summary>
+    public string AggregateType { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the event type.
+    /// </summary>
+    public string EventType { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the event type name.
+    /// </summary>
+    public string EventTypeName { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the topic.
+    /// </summary>
+    public string Topic { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the total attempts.
+    /// </summary>
+    public int TotalAttempts { get; set; }
+
+    /// <summary>
+    /// Gets or sets the error message.
+    /// </summary>
+    public string ErrorMessage { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the failure reason.
+    /// </summary>
+    public string? FailureReason { get; set; }
+
+    /// <summary>
+    /// Gets or sets the original creation timestamp.
+    /// </summary>
+    public DateTime OriginalCreatedAt { get; set; }
+
+    /// <summary>
+    /// Gets or sets when the message was moved to DLQ.
+    /// </summary>
+    public DateTime MovedToDlqAt { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the dead letter has been reviewed.
+    /// </summary>
+    public bool IsReviewed { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether the dead letter has been requeued.
+    /// </summary>
+    public bool IsRequeued { get; set; }
+
+    /// <summary>
+    /// Gets or sets the requeue reason.
+    /// </summary>
+    public string? RequeueReason { get; set; }
+
+    /// <summary>
+    /// Gets or sets the requeue timestamp.
+    /// </summary>
+    public DateTime? RequeuedAt { get; set; }
+
+    public DeadLetterDto() { }
+
+    public DeadLetterDto(DeadLetter deadLetter)
+    {
+        Id = deadLetter.Id;
+        OutboxMessageId = deadLetter.OutboxMessageId;
+        AggregateId = deadLetter.AggregateId;
+        AggregateType = deadLetter.AggregateType;
+        EventType = deadLetter.EventType.ToString();
+        EventTypeName = deadLetter.EventTypeName;
+        Topic = deadLetter.Topic;
+        TotalAttempts = deadLetter.TotalAttempts;
+        ErrorMessage = deadLetter.ErrorMessage;
+        FailureReason = deadLetter.FailureReason;
+        OriginalCreatedAt = deadLetter.OriginalCreatedAt;
+        MovedToDlqAt = deadLetter.MovedToDlqAt;
+        IsReviewed = deadLetter.IsReviewed;
+        IsRequeued = deadLetter.IsRequeued;
+        RequeueReason = deadLetter.RequeueReason;
+        RequeuedAt = deadLetter.RequeuedAt;
+    }
+}
+
+/// <summary>
+/// Result of a purge operation
+/// </summary>
+public sealed class DeadLetterPurgeResult
+{
+    /// <summary>
+    /// Number of dead letters purged
+    /// </summary>
+    public int PurgedCount { get; set; }
+
+    /// <summary>
+    /// Timestamp when the operation completed
+    /// </summary>
+    public DateTime CompletedAt { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>
 /// Alert data
 /// </summary>
 public sealed class AlertDto

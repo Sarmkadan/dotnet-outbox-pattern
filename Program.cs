@@ -6,6 +6,7 @@
 
 using System.ComponentModel.DataAnnotations;
 using Serilog;
+using DotnetOutboxPattern.BackgroundServices;
 using DotnetOutboxPattern.Configuration;
 using DotnetOutboxPattern.Data;
 using DotnetOutboxPattern.Infrastructure;
@@ -47,6 +48,7 @@ try
     builder.Services.AddSingleton<IOutboxProcessorOptions>(sp =>
         sp.GetRequiredService<IOptions<OutboxProcessorOptions>>().Value);
     builder.Services.AddHostedService<OutboxProcessor>();
+        builder.Services.AddHostedService<DeadLetterCleanupService>();
 
     // Add controllers
     builder.Services.AddControllers();
