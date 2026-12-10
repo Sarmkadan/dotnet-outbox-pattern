@@ -23,13 +23,13 @@ Each input message produces one row with values in the same order:
 | `EventType` | `EventTypeName` | CSV-escaped |
 | `Topic` | `Topic` | CSV-escaped |
 | `State` | `State.ToString()` | CSV-escaped |
-| `PublishAttempts` | `PublishAttempts` | `ToString()` |
-| `MaxAttempts` | `MaxPublishAttempts` | `ToString()` |
+| `PublishAttempts` | `PublishAttempts` | `ToString(CultureInfo.InvariantCulture)` |
+| `MaxAttempts` | `MaxPublishAttempts` | `ToString(CultureInfo.InvariantCulture)` |
 | `CreatedAt` | `CreatedAt` | Round-trip (`"o"`) date/time format |
 | `PublishedAt` | `PublishedAt` | Round-trip (`"o"`) date/time format, or an empty field when null |
 | `ErrorMessage` | `ErrorMessage` | CSV-escaped; null is treated as empty |
 
-An empty or null string is emitted as `""`. A string containing a comma, double quote, or line-feed character is enclosed in double quotes, and each embedded double quote is doubled. Other strings are emitted without quotes. Rows, including the header, are terminated using `StringBuilder.AppendLine`, so the line ending is the current environment's newline. The returned text has a trailing newline. An empty input list still produces the header and its trailing newline.
+An empty or null string is emitted as `""`. A string containing a comma, double quote, line-feed, or carriage-return character is enclosed in double quotes, and each embedded double quote is doubled. A string whose first character is `=`, `+`, `-`, `@`, tab, or carriage return is treated as a possible spreadsheet formula: a single quote is prepended to it and the field is always enclosed in double quotes, so applications such as Excel display it as text instead of evaluating it. Other strings are emitted without quotes. Rows, including the header, are terminated using `StringBuilder.AppendLine`, so the line ending is the current environment's newline. The returned text has a trailing newline. An empty input list still produces the header and its trailing newline.
 
 ## Public API
 

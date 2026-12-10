@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Globalization;
 using System.Text;
 using DotnetOutboxPattern.Domain;
 
@@ -51,8 +52,8 @@ public sealed class CsvFormatter : IDataFormatter
             EscapeCsv(message.EventTypeName),
             EscapeCsv(message.Topic),
             EscapeCsv(message.State.ToString()),
-            message.PublishAttempts.ToString(),
-            message.MaxPublishAttempts.ToString(),
+            message.PublishAttempts.ToString(CultureInfo.InvariantCulture),
+            message.MaxPublishAttempts.ToString(CultureInfo.InvariantCulture),
             message.CreatedAt.ToString("o"),
             message.PublishedAt?.ToString("o") ?? "",
             EscapeCsv(message.ErrorMessage ?? "")
@@ -62,14 +63,25 @@ public sealed class CsvFormatter : IDataFormatter
     }
 
     /// <summary>
-    /// Escapes CSV special characters by wrapping in quotes if needed
+    /// Leading characters that spreadsheet applications may interpret as formulas (CSV injection).
+    /// </summary>
+    private static readonly char[] FormulaLeadingChars = ['=', '+', '-', '@', '\t', '\r'];
+
+    /// <summary>
+    /// Escapes CSV special characters by wrapping in quotes if needed. A value that starts with a
+    /// formula-leading character is prefixed with a single quote and always quoted, so spreadsheet
+    /// applications display it as text instead of evaluating it.
     /// </summary>
     private static string EscapeCsv(string value)
     {
         if (string.IsNullOrEmpty(value))
             return "\"\"";
 
-        if (value.Contains(",") || value.Contains("\"") || value.Contains("\n"))
+        bool neutralise = Array.IndexOf(FormulaLeadingChars, value[0]) >= 0;
+        if (neutralise)
+            value = "'" + value;
+
+        if (neutralise || value.Contains(",") || value.Contains("\"") || value.Contains("\n") || value.Contains("\r"))
         {
             return "\"" + value.Replace("\"", "\"\"") + "\"";
         }
