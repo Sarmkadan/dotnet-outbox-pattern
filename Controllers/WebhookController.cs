@@ -193,7 +193,7 @@ public sealed class WebhookController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<IActionResult> DeliverAsync(Guid subscriptionId, [FromBody] dynamic payload)
+    public async Task<IActionResult> DeliverAsync(Guid subscriptionId)
     {
         try
         {
@@ -205,7 +205,12 @@ public sealed class WebhookController : ControllerBase
                 return Unauthorized();
             }
 
-            var success = await _webhookHandler.HandleDeliveryAsync(subscriptionId, payload, signature);
+            Request.EnableBuffering();
+            using var reader = new StreamReader(Request.Body);
+            var body = await reader.ReadToEndAsync();
+            Request.Body.Position = 0;
+
+            var success = await _webhookHandler.HandleDeliveryAsync(subscriptionId, body, signature);
 
             if (!success)
                 return BadRequest(new ErrorResponse { Message = "Invalid signature" });
