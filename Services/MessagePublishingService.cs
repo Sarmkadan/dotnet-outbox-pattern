@@ -157,7 +157,7 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
 
             foreach (var message in messages)
             {
-                var outcome = await ProcessSingleMessageCoreAsync(message.Id, cancellationToken);
+                var outcome = await ProcessSingleMessageCoreAsync(message.Id, _options.UseBatchClaiming, cancellationToken, message);
 
                 if (outcome == MessageProcessingOutcome.Published)
                 {
@@ -219,7 +219,7 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
 
             foreach (var message in messages)
             {
-                var outcome = await ProcessSingleMessageCoreAsync(message.Id, cancellationToken);
+                var outcome = await ProcessSingleMessageCoreAsync(message.Id, _options.UseBatchClaiming, cancellationToken, message);
 
                 if (outcome == MessageProcessingOutcome.Published)
                 {
@@ -286,7 +286,8 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
             // Process messages sequentially in a partition to maintain order
             foreach (var message in messages)
             {
-                var success = await ProcessSingleMessageAsync(message.Id, cancellationToken);
+                var outcome = await ProcessSingleMessageCoreAsync(message.Id, _options.UseBatchClaiming, cancellationToken, message);
+                var success = outcome == MessageProcessingOutcome.Published;
 
                 if (success)
                 {
@@ -328,30 +329,51 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
     /// update, ensuring only one instance actually publishes each message.
     /// </summary>
     public async Task<bool> ProcessSingleMessageAsync(Guid messageId, CancellationToken cancellationToken = default)
-        => await ProcessSingleMessageCoreAsync(messageId, cancellationToken) == MessageProcessingOutcome.Published;
+        => await ProcessSingleMessageCoreAsync(messageId, claimedByCaller: false, cancellationToken) == MessageProcessingOutcome.Published;
 
     /// <summary>
     /// Core single-message processing logic, distinguishing an actual publish failure from a
     /// message that was merely skipped (already locked by another instance, or not yet due).
     /// Batch callers use this distinction to avoid counting skipped messages as failures.
     /// </summary>
-    private async Task<MessageProcessingOutcome> ProcessSingleMessageCoreAsync(Guid messageId, CancellationToken cancellationToken = default)
+    /// <param name="messageId">The message ID.</param>
+    /// <param name="claimedByCaller">
+    /// <see langword="true"/> when the caller obtained this message from a batch claim query, which already
+    /// set <see cref="OutboxMessage.IsLocked"/> for this instance; the lock pre-check is then bypassed.
+    /// <see langword="false"/> when the message was not claimed, so a locked message is skipped.
+    /// </param>
+    /// <param name="cancellationToken">The cancellation token. Cancelling it means host shutdown, not a publish timeout.</param>
+    /// <param name="preloadedMessage">
+    /// Optional message already loaded by the caller (e.g. from a batch claim). When provided,
+    /// skips the redundant <see cref="IOutboxRepository.GetByIdAsync"/> call and uses this instance
+    /// for the lock pre-check, avoiding a race where the re-fetched entity appears locked.
+    /// </param>
+    private async Task<MessageProcessingOutcome> ProcessSingleMessageCoreAsync(
+        Guid messageId,
+        bool claimedByCaller,
+        CancellationToken cancellationToken = default,
+        OutboxMessage? preloadedMessage = null)
     {
-        OutboxMessage? message = null;
+        OutboxMessage? message = preloadedMessage;
+        using var publishCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
         try
         {
-            message = await _outboxRepository.GetByIdAsync(messageId, cancellationToken);
             if (message is null)
             {
-                _logger.LogWarning("Message {MessageId} not found", messageId);
-                return MessageProcessingOutcome.Skipped;
+                message = await _outboxRepository.GetByIdAsync(messageId, cancellationToken);
+                if (message is null)
+                {
+                    _logger.LogWarning("Message {MessageId} not found", messageId);
+                    return MessageProcessingOutcome.Skipped;
+                }
             }
 
             // Pre-check: skip messages already being processed by another instance.
             // This reduces unnecessary lock-contention; the concurrency exception below
             // provides a second safety net for the narrow race window.
-            if (message.IsLocked || message.State == OutboxMessageState.Processing)
+            // A batch-claimed message is locked by this instance on purpose, so it is exempt.
+            if (!claimedByCaller && (message.IsLocked || message.State == OutboxMessageState.Processing))
             {
                 _logger.LogDebug(
                     "Message {MessageId} is already locked by another instance, skipping",
@@ -370,23 +392,22 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
                 return MessageProcessingOutcome.Skipped;
             }
 
-        // For batch claiming, messages are already locked by the SQL query (UPDLOCK)
-        // For non-batch claiming, we need to lock the message
-        if (!message.IsLocked)
-        {
-            // Only lock if not already locked (batch claiming already locked it)
-            message.Lock(_options.PublishTimeout);
-            await _outboxRepository.UpdateAsync(message, cancellationToken);
-        }
+            // For batch claiming, messages are already locked by the SQL query (UPDLOCK)
+            // For non-batch claiming, we need to lock the message
+            if (!message.IsLocked)
+            {
+                // Only lock if not already locked (batch claiming already locked it)
+                message.Lock(_options.PublishTimeout);
+                await _outboxRepository.UpdateAsync(message, cancellationToken);
+            }
 
             // Attempt to publish
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(_options.PublishTimeout);
+            publishCts.CancelAfter(_options.PublishTimeout);
 
             // Start a dispatch activity linked to the stored trace context for distributed tracing
             using var dispatchScope = MessageContext.StartDispatchActivity(message, "OutboxMessage.Publish");
 
-            await _publisher.PublishAsync(message, cts.Token);
+            await _publisher.PublishAsync(message, publishCts.Token);
 
             // Mark as published
             message.MarkAsPublished();
@@ -404,7 +425,15 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
                 messageId);
             return MessageProcessingOutcome.Skipped;
         }
-        catch (OperationCanceledException ex)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Host shutdown is not a publish failure: do not consume an attempt, and hand the
+            // lock back so another instance can pick the message up. Use CancellationToken.None
+            // because the caller's token is already cancelled.
+            await ReleaseLockAsync(messageId, CancellationToken.None);
+            throw;
+        }
+        catch (OperationCanceledException ex) when (publishCts.Token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             LogMessagePublishFailed(messageId, message?.PublishAttempts ?? 0, "publishing timed out", ex);
             await HandlePublishingFailureAsync(message, "Publishing timed out", null, cancellationToken);

@@ -489,6 +489,144 @@ public sealed class MessagePublishingServiceTests
         _outboxRepoMock.Verify(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// Tests that a message returned by <see cref="IOutboxRepository.ClaimPendingMessagesBatchAsync"/> is published.
+    /// Batch claiming sets the lock on the message, which must not be mistaken for another instance holding it.
+    /// </summary>
+    [Fact]
+    public async Task ProcessPendingMessagesAsync_WhenBatchClaimed_PublishesClaimedMessage()
+    {
+        var sut = CreateBatchClaimingService(TimeSpan.FromSeconds(30));
+        var message = CreatePendingMessage();
+        message.Lock(TimeSpan.FromMinutes(5));
+        _outboxRepoMock
+            .Setup(r => r.ClaimPendingMessagesBatchAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OutboxMessage> { message });
+        _outboxRepoMock
+            .Setup(r => r.GetByIdAsync(message.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(message);
+        _outboxRepoMock
+            .Setup(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _publisherMock
+            .Setup(p => p.PublishAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var result = await sut.ProcessPendingMessagesAsync(100);
+
+        result.ProcessedCount.Should().Be(1);
+        result.ProcessedMessageIds.Should().ContainSingle().Which.Should().Be(message.Id);
+        message.State.Should().Be(OutboxMessageState.Published);
+        _publisherMock.Verify(p => p.PublishAsync(message, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// Tests that a message returned by <see cref="IOutboxRepository.ClaimScheduledMessagesBatchAsync"/> is published.
+    /// </summary>
+    [Fact]
+    public async Task ProcessScheduledMessagesAsync_WhenBatchClaimed_PublishesClaimedMessage()
+    {
+        var sut = CreateBatchClaimingService(TimeSpan.FromSeconds(30));
+        var message = CreatePendingMessage();
+        message.ScheduledFor = DateTime.UtcNow.AddMinutes(-1);
+        message.Lock(TimeSpan.FromMinutes(5));
+        _outboxRepoMock
+            .Setup(r => r.ClaimScheduledMessagesBatchAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OutboxMessage> { message });
+        _outboxRepoMock
+            .Setup(r => r.GetByIdAsync(message.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(message);
+        _outboxRepoMock
+            .Setup(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _publisherMock
+            .Setup(p => p.PublishAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var result = await sut.ProcessScheduledMessagesAsync(100);
+
+        result.ProcessedCount.Should().Be(1);
+        message.State.Should().Be(OutboxMessageState.Published);
+        _publisherMock.Verify(p => p.PublishAsync(message, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// Tests that cancelling the caller's token (host shutdown) does not consume a publish attempt.
+    /// The message must be unlocked and returned to <see cref="OutboxMessageState.Pending"/> so another instance can claim it.
+    /// </summary>
+    [Fact]
+    public async Task ProcessPendingMessagesAsync_WhenHostCancelsDuringPublish_DoesNotIncrementPublishAttempts()
+    {
+        var sut = CreateBatchClaimingService(TimeSpan.FromSeconds(30));
+        using var hostCts = new CancellationTokenSource();
+        var message = CreatePendingMessage();
+        message.Lock(TimeSpan.FromMinutes(5));
+        _outboxRepoMock
+            .Setup(r => r.ClaimPendingMessagesBatchAsync(It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<OutboxMessage> { message });
+        _outboxRepoMock
+            .Setup(r => r.GetByIdAsync(message.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(message);
+        _outboxRepoMock
+            .Setup(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _publisherMock
+            .Setup(p => p.PublishAsync(message, It.IsAny<CancellationToken>()))
+            .Callback(() => hostCts.Cancel())
+            .ThrowsAsync(new OperationCanceledException());
+
+        var result = await sut.ProcessPendingMessagesAsync(100, hostCts.Token);
+
+        message.PublishAttempts.Should().Be(0);
+        message.IsLocked.Should().BeFalse();
+        message.State.Should().Be(OutboxMessageState.Pending);
+        result.FailedMessageIds.Should().BeEmpty();
+        _dlRepoMock.Verify(r => r.AddAsync(It.IsAny<DeadLetter>(), It.IsAny<CancellationToken>()), Times.Never);
+        _outboxRepoMock.Verify(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+    }
+
+    /// <summary>
+    /// Tests that a publish that exceeds <see cref="PublishingOptions.PublishTimeout"/> still counts as a failed attempt,
+    /// so the timeout path is distinguished from host shutdown.
+    /// </summary>
+    [Fact]
+    public async Task ProcessSingleMessageAsync_WhenPublishTimesOut_RecordsFailedAttempt()
+    {
+        var sut = new MessagePublishingService(
+            _outboxRepoMock.Object,
+            _dlRepoMock.Object,
+            _publisherMock.Object,
+            _loggerMock.Object,
+            new PublishingOptions { PublishTimeout = TimeSpan.FromMilliseconds(50), UseBatchClaiming = false });
+        var message = CreatePendingMessage();
+        _outboxRepoMock
+            .Setup(r => r.GetByIdAsync(message.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(message);
+        _outboxRepoMock
+            .Setup(r => r.UpdateAsync(message, It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _publisherMock
+            .Setup(p => p.PublishAsync(message, It.IsAny<CancellationToken>()))
+            .Returns<OutboxMessage, CancellationToken>(async (_, ct) => await Task.Delay(Timeout.Infinite, ct));
+
+        var published = await sut.ProcessSingleMessageAsync(message.Id);
+
+        published.Should().BeFalse();
+        message.PublishAttempts.Should().Be(1);
+    }
+
+    /// <summary>
+    /// Creates a service with batch claiming enabled, for tests that exercise the claim-query path.
+    /// </summary>
+    /// <param name="publishTimeout">The publish timeout to apply.</param>
+    private MessagePublishingService CreateBatchClaimingService(TimeSpan publishTimeout) =>
+        new(
+            _outboxRepoMock.Object,
+            _dlRepoMock.Object,
+            _publisherMock.Object,
+            _loggerMock.Object,
+            new PublishingOptions { PublishTimeout = publishTimeout, UseBatchClaiming = true });
+
     private static OutboxMessage CreatePendingMessage() => new()
     {
         Id = Guid.NewGuid(),
