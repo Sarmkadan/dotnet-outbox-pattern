@@ -61,7 +61,7 @@ public sealed class WebhookController : ControllerBase
 
             _logger.LogInformation("Webhook subscription registered: {SubscriptionId}", (object)subscription.Id);
 
-            return CreatedAtAction(
+            return CreatedAtRoute(
                 nameof(GetSubscriptionAsync),
                 new { id = subscription.Id },
                 new WebhookSubscriptionDto(subscription));
@@ -84,7 +84,7 @@ public sealed class WebhookController : ControllerBase
     /// <response code="200">Returns the webhook subscription details</response>
     /// <response code="404">If the webhook subscription is not found</response>
     /// <response code="500">If an unexpected error occurs</response>
-    [HttpGet("subscriptions/{id:guid}")]
+    [HttpGet("subscriptions/{id:guid}", Name = "GetSubscription")]
     [ProducesResponseType(typeof(WebhookSubscriptionDto), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     public async Task<IActionResult> GetSubscriptionAsync(Guid id)
@@ -257,4 +257,10 @@ public sealed class WebhookController : ControllerBase
                 new ErrorResponse { Message = "Error testing webhook" });
         }
     }
+}
+
+public sealed class RegisterWebhookRequest
+{
+    public string Url { get; set; } = string.Empty;
+    public List<string> Events { get; set; } = new();
 }
