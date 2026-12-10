@@ -267,6 +267,8 @@ public sealed class OutboxRepository : IOutboxRepository
         }
         catch (DbUpdateException ex)
         {
+            // Stop tracking the failed insert so a later SaveChanges on this context does not retry it.
+            _context.Entry(message).State = EntityState.Detached;
             throw new OutboxRepositoryException("Failed to add outbox message", nameof(AddAsync), ex);
         }
         catch (ArgumentException ex)
@@ -312,7 +314,7 @@ public sealed class OutboxRepository : IOutboxRepository
             LogRead(nameof(GetByIdempotencyKeyAsync), message is null ? 0 : 1);
             if (message is null)
             {
-                _logger.LogWarning("Outbox message with idempotency key {IdempotencyKey} was not found", idempotencyKey);
+                _logger.LogDebug("Outbox message with idempotency key {IdempotencyKey} was not found", idempotencyKey);
             }
 
             return message;

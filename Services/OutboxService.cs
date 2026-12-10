@@ -4,6 +4,7 @@
 // CTO & Software Architect
 // =============================================================================
 
+using System.Data.Common;
 using System.Text.Json;
 using DotnetOutboxPattern.Data;
 using DotnetOutboxPattern.Domain;
@@ -184,7 +185,23 @@ public sealed class OutboxService : IOutboxService
             // This enables distributed tracing correlation across service boundaries
             MessageContext.CaptureTraceContext(message);
 
-            var result = await _repository.AddAsync(message, cancellationToken);
+            OutboxMessage result;
+            try
+            {
+                result = await _repository.AddAsync(message, cancellationToken);
+            }
+            catch (OutboxRepositoryException ex) when (IsUniqueConstraintViolation(ex))
+            {
+                // A concurrent publish with the same key committed first and the unique index rejected this insert.
+                var winner = await _repository.GetByIdempotencyKeyAsync(idempotencyKey, cancellationToken);
+                if (winner is null)
+                {
+                    throw;
+                }
+
+                _logger.LogInformation("Message with idempotency key {IdempotencyKey} was published concurrently", idempotencyKey);
+                return winner;
+            }
 
             _logger.LogInformation(
                 "Outbox message published: Id={MessageId}, Topic={Topic}, AggregateId={AggregateId}",
@@ -223,6 +240,41 @@ public sealed class OutboxService : IOutboxService
         };
 
         return await PublishEventAsync(publishable, cancellationToken);
+    }
+
+    /// <summary>
+    /// Walks the exception chain and reports whether a provider unique-constraint violation is present.
+    /// Provider error numbers are read by name so this file does not depend on a provider assembly:
+    /// SQL Server 2601/2627 (SqlException.Number), SQLite SQLITE_CONSTRAINT 19 (SqliteException.SqliteErrorCode).
+    /// </summary>
+    private static bool IsUniqueConstraintViolation(Exception? exception)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is not DbException)
+            {
+                continue;
+            }
+
+            var code = current.GetType().Name switch
+            {
+                "SqlException" => ReadIntProperty(current, "Number"),
+                "SqliteException" => ReadIntProperty(current, "SqliteErrorCode"),
+                _ => null
+            };
+
+            if (code is 2601 or 2627 or 19)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int? ReadIntProperty(object target, string propertyName)
+    {
+        return target.GetType().GetProperty(propertyName)?.GetValue(target) as int?;
     }
 
     /// <summary>
