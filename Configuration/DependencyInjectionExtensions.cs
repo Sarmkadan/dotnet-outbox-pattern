@@ -9,10 +9,12 @@ using DotnetOutboxPattern.Caching;
 using DotnetOutboxPattern.CLI;
 using DotnetOutboxPattern.Events;
 using DotnetOutboxPattern.Formatters;
+using DotnetOutboxPattern.HealthChecks;
 using DotnetOutboxPattern.Integration;
 using DotnetOutboxPattern.Middleware;
 using DotnetOutboxPattern.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
@@ -47,6 +49,9 @@ public static class DependencyInjectionExtensions
         // Add background services options
         services.AddSingleton<MessageArchivalOptions>();
         services.AddSingleton<HealthCheckOptions>();
+
+        // Add health check options
+        services.AddSingleton<OutboxHealthCheckOptions>();
 
         // Add search service
         services.AddScoped<IMessageSearchService, MessageSearchService>();
@@ -83,6 +88,12 @@ public static class DependencyInjectionExtensions
         // Add OpenTelemetry metrics
         services.AddOutboxOpenTelemetry();
         services.AddSingleton<OutboxMetrics>();
+
+        // Add outbox health check
+        services.AddHealthChecks()
+            .AddCheck<OutboxHealthCheck>(
+                name: "outbox",
+                tags: new[] { "outbox", "messaging" });
 
         return services;
     }

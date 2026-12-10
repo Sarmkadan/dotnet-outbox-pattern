@@ -32,6 +32,7 @@ try
 
     // Configure Outbox Pattern with IOptions pattern
     builder.Services.Configure<DotnetOutboxPatternOptions>(builder.Configuration.GetSection(DotnetOutboxPatternOptions.SectionName));
+    builder.Services.Configure<OutboxHealthCheckOptions>(builder.Configuration.GetSection("OutboxHealthCheck"));
     builder.Services.AddOutboxPattern(connectionString);
     builder.Services.AddOutboxPatternPhase2();
 
@@ -68,7 +69,18 @@ try
     // registered in AddOutboxPatternPhase2 but has no effect without this mapping.
     app.MapPrometheusScrapingEndpoint();
 
-    // Health check endpoint
+    // Map health check endpoints
+    app.MapHealthChecks("/health/outbox");
+    app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+    {
+        Predicate = _ => false // Liveness probe - always returns healthy if app is running
+    });
+    app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+    {
+        Predicate = check => check.Tags.Contains("outbox") // Readiness probe - checks outbox health
+    });
+
+    // Health check endpoint (legacy, returns full statistics)
     app.MapGet("/health", async (IOutboxService outboxService) =>
     {
         var stats = await outboxService.GetStatisticsAsync();
