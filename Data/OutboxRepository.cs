@@ -778,44 +778,41 @@ public sealed class OutboxRepository : IOutboxRepository
         try
         {
             var now = DateTime.UtcNow;
-            var lockExpiresAt = DateTime.UtcNow.AddSeconds(lockDurationSeconds);
 
-            // Use raw SQL to atomically claim messages with row-level locking
-            // The OUTPUT clause captures the IDs of claimed messages so we can return them
             var sql = $@"
-DECLARE @BatchSize INT = {batchSize};
-DECLARE @Now DATETIME2 = {{0}};
-DECLARE @LockExpiresAt DATETIME2 = DATEADD(SECOND, {lockDurationSeconds}, @Now);
-
--- Claim messages with row-level locking to prevent other instances from processing them
-UPDATE TOP (@BatchSize) om
+WITH cte AS (
+    SELECT TOP (@BatchSize) om.[{DatabaseSchema.Id}]
+    FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
+    WHERE om.[{DatabaseSchema.State}] = @PendingState
+        AND (om.[{DatabaseSchema.ScheduledFor}] IS NULL OR om.[{DatabaseSchema.ScheduledFor}] <= @Now)
+        AND om.[{DatabaseSchema.IsLocked}] = 0
+    ORDER BY om.[{DatabaseSchema.Priority}] DESC, om.[{DatabaseSchema.CreatedAt}] ASC
+)
+UPDATE om
 SET
-    om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Processing},
+    om.[{DatabaseSchema.State}] = @ProcessingState,
     om.[{DatabaseSchema.IsLocked}] = 1,
-    om.[{DatabaseSchema.LockExpiresAt}] = @LockExpiresAt,
+    om.[{DatabaseSchema.LockExpiresAt}] = DATEADD(SECOND, @LockDurationSeconds, @Now),
     om.[{DatabaseSchema.LastProcessedAt}] = @Now
 OUTPUT inserted.[{DatabaseSchema.Id}] AS [{DatabaseSchema.Id}]
-FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
-WHERE om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Pending}
-    AND (om.[{DatabaseSchema.ScheduledFor}] IS NULL OR om.[{DatabaseSchema.ScheduledFor}] <= @Now)
-    AND om.[{DatabaseSchema.IsLocked}] = 0
-ORDER BY om.[{DatabaseSchema.Priority}] DESC, om.[{DatabaseSchema.CreatedAt}] ASC
+FROM [{DatabaseSchema.OutboxMessages}] om
+INNER JOIN cte ON om.[{DatabaseSchema.Id}] = cte.[{DatabaseSchema.Id}];
 ";
 
-            // Execute the SQL to get claimed message IDs
+            var parameters = new[]
+            {
+                new Microsoft.Data.SqlClient.SqlParameter("@BatchSize", batchSize),
+                new Microsoft.Data.SqlClient.SqlParameter("@Now", now),
+                new Microsoft.Data.SqlClient.SqlParameter("@PendingState", (int)OutboxMessageState.Pending),
+                new Microsoft.Data.SqlClient.SqlParameter("@ProcessingState", (int)OutboxMessageState.Processing),
+                new Microsoft.Data.SqlClient.SqlParameter("@LockDurationSeconds", lockDurationSeconds),
+            };
+
             var claimedMessageIds = await _context.Database
-                .SqlQueryRaw<Guid>($@"{sql}", now)
+                .SqlQueryRaw<Guid>(sql, parameters)
                 .ToListAsync(cancellationToken);
 
-            // Retrieve the claimed messages to return them
-            if (claimedMessageIds.Count > 0)
-            {
-                return await _context.OutboxMessages
-                    .Where(m => claimedMessageIds.Contains(m.Id))
-                    .ToListAsync(cancellationToken);
-            }
-
-            return new List<OutboxMessage>();
+            return await LoadClaimedMessagesAsync(claimedMessageIds, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -833,46 +830,43 @@ ORDER BY om.[{DatabaseSchema.Priority}] DESC, om.[{DatabaseSchema.CreatedAt}] AS
         try
         {
             var now = DateTime.UtcNow;
-            var lockExpiresAt = DateTime.UtcNow.AddSeconds(lockDurationSeconds);
 
-            // Use raw SQL to atomically claim messages with row-level locking
-            // The OUTPUT clause captures the IDs of claimed messages so we can return them
             var sql = $@"
-DECLARE @BatchSize INT = {batchSize};
-DECLARE @Now DATETIME2 = {{0}};
-DECLARE @LockExpiresAt DATETIME2 = DATEADD(SECOND, {lockDurationSeconds}, @Now);
-DECLARE @PartitionKey NVARCHAR(256) = '{partitionKey}';
-
--- Claim messages with row-level locking to prevent other instances from processing them
-UPDATE TOP (@BatchSize) om
+WITH cte AS (
+    SELECT TOP (@BatchSize) om.[{DatabaseSchema.Id}]
+    FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
+    WHERE om.[{DatabaseSchema.PartitionKey}] = @PartitionKey
+        AND om.[{DatabaseSchema.State}] = @PendingState
+        AND (om.[{DatabaseSchema.ScheduledFor}] IS NULL OR om.[{DatabaseSchema.ScheduledFor}] <= @Now)
+        AND om.[{DatabaseSchema.IsLocked}] = 0
+    ORDER BY om.[{DatabaseSchema.CreatedAt}] ASC
+)
+UPDATE om
 SET
-    om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Processing},
+    om.[{DatabaseSchema.State}] = @ProcessingState,
     om.[{DatabaseSchema.IsLocked}] = 1,
-    om.[{DatabaseSchema.LockExpiresAt}] = @LockExpiresAt,
+    om.[{DatabaseSchema.LockExpiresAt}] = DATEADD(SECOND, @LockDurationSeconds, @Now),
     om.[{DatabaseSchema.LastProcessedAt}] = @Now
 OUTPUT inserted.[{DatabaseSchema.Id}] AS [{DatabaseSchema.Id}]
-FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
-WHERE om.[{DatabaseSchema.PartitionKey}] = @PartitionKey
-    AND om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Pending}
-    AND (om.[{DatabaseSchema.ScheduledFor}] IS NULL OR om.[{DatabaseSchema.ScheduledFor}] <= @Now)
-    AND om.[{DatabaseSchema.IsLocked}] = 0
-ORDER BY om.[{DatabaseSchema.CreatedAt}] ASC
+FROM [{DatabaseSchema.OutboxMessages}] om
+INNER JOIN cte ON om.[{DatabaseSchema.Id}] = cte.[{DatabaseSchema.Id}];
 ";
 
-            // Execute the SQL to get claimed message IDs
+            var parameters = new[]
+            {
+                new Microsoft.Data.SqlClient.SqlParameter("@BatchSize", batchSize),
+                new Microsoft.Data.SqlClient.SqlParameter("@Now", now),
+                new Microsoft.Data.SqlClient.SqlParameter("@PendingState", (int)OutboxMessageState.Pending),
+                new Microsoft.Data.SqlClient.SqlParameter("@ProcessingState", (int)OutboxMessageState.Processing),
+                new Microsoft.Data.SqlClient.SqlParameter("@LockDurationSeconds", lockDurationSeconds),
+                new Microsoft.Data.SqlClient.SqlParameter("@PartitionKey", partitionKey),
+            };
+
             var claimedMessageIds = await _context.Database
-                .SqlQueryRaw<Guid>($@"{sql}", now)
+                .SqlQueryRaw<Guid>(sql, parameters)
                 .ToListAsync(cancellationToken);
 
-            // Retrieve the claimed messages to return them
-            if (claimedMessageIds.Count > 0)
-            {
-                return await _context.OutboxMessages
-                    .Where(m => claimedMessageIds.Contains(m.Id))
-                    .ToListAsync(cancellationToken);
-            }
-
-            return new List<OutboxMessage>();
+            return await LoadClaimedMessagesAsync(claimedMessageIds, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -889,48 +883,61 @@ ORDER BY om.[{DatabaseSchema.CreatedAt}] ASC
         {
             var now = DateTime.UtcNow;
 
-            // Use raw SQL to atomically claim messages with row-level locking
-            // The OUTPUT clause captures the IDs of claimed messages so we can return them
             var sql = $@"
-DECLARE @BatchSize INT = {batchSize};
-DECLARE @Now DATETIME2 = {{0}};
-DECLARE @LockExpiresAt DATETIME2 = DATEADD(SECOND, {lockDurationSeconds}, @Now);
-
--- Claim messages with row-level locking to prevent other instances from processing them
-UPDATE TOP (@BatchSize) om
+WITH cte AS (
+    SELECT TOP (@BatchSize) om.[{DatabaseSchema.Id}]
+    FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
+    WHERE om.[{DatabaseSchema.State}] = @PendingState
+        AND om.[{DatabaseSchema.ScheduledFor}] IS NOT NULL
+        AND om.[{DatabaseSchema.ScheduledFor}] <= @Now
+        AND om.[{DatabaseSchema.IsLocked}] = 0
+    ORDER BY om.[{DatabaseSchema.ScheduledFor}] ASC
+)
+UPDATE om
 SET
-    om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Processing},
+    om.[{DatabaseSchema.State}] = @ProcessingState,
     om.[{DatabaseSchema.IsLocked}] = 1,
-    om.[{DatabaseSchema.LockExpiresAt}] = @LockExpiresAt,
+    om.[{DatabaseSchema.LockExpiresAt}] = DATEADD(SECOND, @LockDurationSeconds, @Now),
     om.[{DatabaseSchema.LastProcessedAt}] = @Now
 OUTPUT inserted.[{DatabaseSchema.Id}] AS [{DatabaseSchema.Id}]
-FROM [{DatabaseSchema.OutboxMessages}] om WITH (UPDLOCK, ROWLOCK, READPAST)
-WHERE om.[{DatabaseSchema.State}] = {(int)OutboxMessageState.Pending}
-    AND [{DatabaseSchema.ScheduledFor}] IS NOT NULL
-    AND [{DatabaseSchema.ScheduledFor}] <= @Now
-    AND [{DatabaseSchema.IsLocked}] = 0
-ORDER BY om.[{DatabaseSchema.ScheduledFor}] ASC
+FROM [{DatabaseSchema.OutboxMessages}] om
+INNER JOIN cte ON om.[{DatabaseSchema.Id}] = cte.[{DatabaseSchema.Id}];
 ";
 
-            // Execute the SQL to get claimed message IDs
+            var parameters = new[]
+            {
+                new Microsoft.Data.SqlClient.SqlParameter("@BatchSize", batchSize),
+                new Microsoft.Data.SqlClient.SqlParameter("@Now", now),
+                new Microsoft.Data.SqlClient.SqlParameter("@PendingState", (int)OutboxMessageState.Pending),
+                new Microsoft.Data.SqlClient.SqlParameter("@ProcessingState", (int)OutboxMessageState.Processing),
+                new Microsoft.Data.SqlClient.SqlParameter("@LockDurationSeconds", lockDurationSeconds),
+            };
+
             var claimedMessageIds = await _context.Database
-                .SqlQueryRaw<Guid>($@"{sql}", now)
+                .SqlQueryRaw<Guid>(sql, parameters)
                 .ToListAsync(cancellationToken);
 
-            // Retrieve the claimed messages to return them
-            if (claimedMessageIds.Count > 0)
-            {
-                return await _context.OutboxMessages
-                    .Where(m => claimedMessageIds.Contains(m.Id))
-                    .ToListAsync(cancellationToken);
-            }
-
-            return new List<OutboxMessage>();
+            return await LoadClaimedMessagesAsync(claimedMessageIds, cancellationToken);
         }
         catch (Exception ex)
         {
             throw new OutboxRepositoryException("Failed to claim scheduled messages batch", nameof(ClaimScheduledMessagesBatchAsync), ex);
         }
+    }
+
+    /// <summary>
+    /// Loads the full message entities for the given claimed message IDs.
+    /// </summary>
+    private async Task<List<OutboxMessage>> LoadClaimedMessagesAsync(List<Guid> claimedMessageIds, CancellationToken cancellationToken)
+    {
+        if (claimedMessageIds.Count == 0)
+        {
+            return new List<OutboxMessage>();
+        }
+
+        return await _context.OutboxMessages
+            .Where(m => claimedMessageIds.Contains(m.Id))
+            .ToListAsync(cancellationToken);
     }
 
     private void LogRead(string queryName, long count)
