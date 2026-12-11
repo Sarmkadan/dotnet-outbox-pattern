@@ -185,9 +185,10 @@ controllers and the archival/health background services query along all those ax
 - `DefaultMessagePublisher` does not talk to any real broker; the app "works" out of the
   box but delivers nothing anywhere.
 - EF provider is fixed to SQL Server inside `AddOutboxPattern`.
-- `MessageArchivalService` and `HealthCheckService` exist and have `Configure*` helpers,
-  but are not registered as hosted services in Program.cs - archival must be wired
-  explicitly by the host.
+- `HealthCheckService` exists and has a `Configure*` helper but is not registered as a hosted
+  service in Program.cs. `MessageArchivalService` is registered by `AddOutboxArchival()` and is
+  opt-in via the `OutboxArchival` configuration section (`Enabled`, `ArchiveDaysThreshold`,
+  `DeleteArchivedAfterDays` - null keeps archived messages forever).
 - `AddExternalHttpClients` builds its own `LoggerFactory` and materializes clients at
   registration time - fine for a handful of static clients, wrong if you need per-request
   configuration.

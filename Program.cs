@@ -36,6 +36,8 @@ try
     builder.Services.Configure<OutboxHealthCheckOptions>(builder.Configuration.GetSection("OutboxHealthCheck"));
     builder.Services.AddOutboxPattern(connectionString);
     builder.Services.AddOutboxPatternPhase2();
+    builder.Services.Configure<MessageArchivalOptions>(builder.Configuration.GetSection("OutboxArchival"));
+    builder.Services.AddOutboxArchival();
 
     // Register default message publisher (replace with your implementation)
     builder.Services.AddMessagePublisher<DefaultMessagePublisher>();

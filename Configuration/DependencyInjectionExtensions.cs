@@ -15,6 +15,7 @@ using DotnetOutboxPattern.Middleware;
 using DotnetOutboxPattern.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Options;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 
@@ -52,7 +53,6 @@ public static class DependencyInjectionExtensions
         services.AddSingleton<ICacheService, MemoryCacheService>();
 
         // Add background services options
-        services.AddSingleton<MessageArchivalOptions>();
         services.AddSingleton<HealthCheckOptions>();
         services.AddSingleton<DeadLetterCleanupOptions>();
 
@@ -212,6 +212,37 @@ public static class DependencyInjectionExtensions
             options.ArchivalIntervalMs = archivalIntervalHours * 60 * 60 * 1000;
             options.BatchSize = batchSize;
         });
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers <see cref="MessageArchivalOptions"/> and the <see cref="MessageArchivalService"/> hosted service.
+    /// The service does nothing unless <see cref="MessageArchivalOptions.Enabled"/> is true.
+    /// </summary>
+    /// <param name="services">The service collection</param>
+    /// <param name="configure">Optional callback applied after any options already configured on the host (for example, a bound <c>OutboxArchival</c> section)</param>
+    /// <returns>The configured service collection</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="services"/> is null</exception>
+    /// <exception cref="Microsoft.Extensions.Options.OptionsValidationException">Thrown at host start, or when the options are resolved, if the archival options are invalid</exception>
+    public static IServiceCollection AddOutboxArchival(
+        this IServiceCollection services,
+        Action<MessageArchivalOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+
+        var optionsBuilder = services.AddOptions<MessageArchivalOptions>();
+        if (configure is not null)
+        {
+            optionsBuilder.Configure(configure);
+        }
+
+        optionsBuilder
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services.AddSingleton(sp => sp.GetRequiredService<IOptions<MessageArchivalOptions>>().Value);
+        services.AddHostedService<MessageArchivalService>();
 
         return services;
     }
