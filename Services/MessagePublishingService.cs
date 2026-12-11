@@ -287,18 +287,23 @@ public sealed partial class MessagePublishingService : IMessagePublishingService
             foreach (var message in messages)
             {
                 var outcome = await ProcessSingleMessageCoreAsync(message.Id, _options.UseBatchClaiming, cancellationToken, message);
-                var success = outcome == MessageProcessingOutcome.Published;
 
-                if (success)
+                if (outcome == MessageProcessingOutcome.Published)
                 {
                     result.ProcessedCount++;
                     result.ProcessedMessageIds.Add(message.Id);
                 }
-                else
+                else if (outcome == MessageProcessingOutcome.Failed)
                 {
                     result.FailedCount++;
                     result.FailedMessageIds.Add(message.Id);
                     // Stop processing this partition if a message fails
+                    break;
+                }
+                else
+                {
+                    // Skipped (locked elsewhere, or not yet due): not a failure, but later messages in
+                    // the partition must not overtake it, so stop here and let a later pass resume in order.
                     break;
                 }
             }
